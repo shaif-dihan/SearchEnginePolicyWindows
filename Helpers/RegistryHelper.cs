@@ -7,6 +7,24 @@ namespace SearchEngineChanger.Helpers;
 /// </summary>
 public static class RegistryHelper
 {
+    private static readonly RegistryView PreferredView =
+        Environment.Is64BitOperatingSystem ? RegistryView.Registry64 : RegistryView.Registry32;
+
+    private static IEnumerable<RegistryView> ViewsToWrite()
+    {
+        // On 64-bit Windows, some apps read policy values from the 32-bit view.
+        // Writing both increases compatibility (especially if a 32-bit browser is installed).
+        if (Environment.Is64BitOperatingSystem)
+        {
+            yield return RegistryView.Registry64;
+            yield return RegistryView.Registry32;
+        }
+        else
+        {
+            yield return RegistryView.Registry32;
+        }
+    }
+
     /// <summary>
     /// Write a string value to the registry
     /// </summary>
@@ -14,12 +32,15 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.CreateSubKey(subKey, true);
-            if (key != null)
+            foreach (var view in ViewsToWrite())
             {
-                key.SetValue(name, value, RegistryValueKind.String);
-                Logger.Info($"Registry write: {hive}\\{subKey}\\{name} = {value}");
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.CreateSubKey(subKey, true);
+                if (key != null)
+                {
+                    key.SetValue(name, value, RegistryValueKind.String);
+                    Logger.Info($"Registry write ({view}): {hive}\\{subKey}\\{name} = {value}");
+                }
             }
         }
         catch (Exception ex)
@@ -36,12 +57,15 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.CreateSubKey(subKey, true);
-            if (key != null)
+            foreach (var view in ViewsToWrite())
             {
-                key.SetValue(name, value, RegistryValueKind.DWord);
-                Logger.Info($"Registry write: {hive}\\{subKey}\\{name} = {value}");
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.CreateSubKey(subKey, true);
+                if (key != null)
+                {
+                    key.SetValue(name, value, RegistryValueKind.DWord);
+                    Logger.Info($"Registry write ({view}): {hive}\\{subKey}\\{name} = {value}");
+                }
             }
         }
         catch (Exception ex)
@@ -58,11 +82,21 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.OpenSubKey(subKey, false);
-            if (key != null)
+            // Prefer native view first, then try the other view on 64-bit OS.
+            var views = Environment.Is64BitOperatingSystem
+                ? new[] { PreferredView, PreferredView == RegistryView.Registry64 ? RegistryView.Registry32 : RegistryView.Registry64 }
+                : new[] { RegistryView.Registry32 };
+
+            foreach (var view in views)
             {
-                return key.GetValue(name) as string;
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.OpenSubKey(subKey, false);
+                if (key != null)
+                {
+                    var v = key.GetValue(name) as string;
+                    if (!string.IsNullOrEmpty(v))
+                        return v;
+                }
             }
         }
         catch (Exception ex)
@@ -79,15 +113,22 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.OpenSubKey(subKey, false);
-            if (key != null)
+            var views = Environment.Is64BitOperatingSystem
+                ? new[] { PreferredView, PreferredView == RegistryView.Registry64 ? RegistryView.Registry32 : RegistryView.Registry64 }
+                : new[] { RegistryView.Registry32 };
+
+            foreach (var view in views)
             {
-                var value = key.GetValue(name);
-                if (value is int intValue)
-                    return intValue;
-                if (value != null)
-                    return Convert.ToInt32(value);
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.OpenSubKey(subKey, false);
+                if (key != null)
+                {
+                    var value = key.GetValue(name);
+                    if (value is int intValue)
+                        return intValue;
+                    if (value != null)
+                        return Convert.ToInt32(value);
+                }
             }
         }
         catch (Exception ex)
@@ -104,9 +145,19 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.OpenSubKey(subKey, false);
-            return key != null;
+            var views = Environment.Is64BitOperatingSystem
+                ? new[] { PreferredView, PreferredView == RegistryView.Registry64 ? RegistryView.Registry32 : RegistryView.Registry64 }
+                : new[] { RegistryView.Registry32 };
+
+            foreach (var view in views)
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.OpenSubKey(subKey, false);
+                if (key != null)
+                    return true;
+            }
+
+            return false;
         }
         catch
         {
@@ -121,12 +172,15 @@ public static class RegistryHelper
     {
         try
         {
-            using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
-            using var key = baseKey.OpenSubKey(subKey, true);
-            if (key != null)
+            foreach (var view in ViewsToWrite())
             {
-                key.DeleteValue(name, false);
-                Logger.Info($"Registry delete: {hive}\\{subKey}\\{name}");
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var key = baseKey.OpenSubKey(subKey, true);
+                if (key != null)
+                {
+                    key.DeleteValue(name, false);
+                    Logger.Info($"Registry delete ({view}): {hive}\\{subKey}\\{name}");
+                }
             }
         }
         catch (Exception ex)

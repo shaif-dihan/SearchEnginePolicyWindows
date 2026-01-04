@@ -42,14 +42,20 @@ static class Program
         // Initialize logger
         Logger.Info("Search Engine Changer started");
 
+        // Initialize backup session for this run (used by all modules)
+        BackupHelper.StartSession();
+
         // Create search engine configuration
         // Default: search.yahoo.com (can be changed or passed as argument)
-        string domain = args.Length > 0 ? args[0] : "search.yahoo.com";
+        // Note: --restore is handled above; here we treat the first non-flag arg as the domain.
+        string? domainArg = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.OrdinalIgnoreCase));
+        string domain = string.IsNullOrWhiteSpace(domainArg) ? "search.yahoo.com" : domainArg;
+        bool isDefaultDomain = string.Equals(domain, "search.yahoo.com", StringComparison.OrdinalIgnoreCase);
         
         var config = new SearchEngineConfig(
             Domain: domain,
-            DisplayName: "Yahoo",
-            Keyword: "yahoo.com",
+            DisplayName: isDefaultDomain ? "Yahoo" : domain,
+            Keyword: isDefaultDomain ? "yahoo.com" : domain,
             SearchUrl: $"https://{domain}/search?p={{searchTerms}}",
             SuggestUrl: $"https://{domain}/sugg/ie?output=fxjson&command={{searchTerms}}",
             IconUrl: $"https://{domain}/favicon.ico"

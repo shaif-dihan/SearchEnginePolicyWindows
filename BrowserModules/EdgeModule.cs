@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.Win32;
 using SearchEngineChanger.Helpers;
 using SearchEngineChanger.Models;
@@ -13,8 +12,16 @@ namespace SearchEngineChanger.BrowserModules;
 public static class EdgeModule
 {
     private const string EdgePolicyPath = @"Software\Policies\Microsoft\Edge";
-    private const string EdgePreferencesPath = @"Microsoft\Edge\User Data\Default\Preferences";
     private const string EdgeUserDataPath = @"Microsoft\Edge\User Data";
+
+    private static readonly string[] PolicyValueNames =
+    {
+        "DefaultSearchProviderEnabled",
+        "DefaultSearchProviderName",
+        "DefaultSearchProviderKeyword",
+        "DefaultSearchProviderSearchURL",
+        "DefaultSearchProviderSuggestURL"
+    };
 
     /// <summary>
     /// Check if Edge is installed
@@ -35,17 +42,12 @@ public static class EdgeModule
     {
         Logger.Info("Starting Edge configuration...");
 
-        // Try policy method first (primary)
-        if (TryPolicyMethod(config))
-        {
-            Logger.Info("Edge configured successfully using policy method");
-            return true;
-        }
+        var policySuccess = TryPolicyMethod(config);
+        var jsonSuccess = TryJsonFileMethod(config);
 
-        // Fallback to JSON file method
-        if (TryJsonFileMethod(config))
+        if (policySuccess || jsonSuccess)
         {
-            Logger.Info("Edge configured successfully using JSON file method");
+            Logger.Info($"Edge configured - Policy: {policySuccess}, JSON: {jsonSuccess}");
             return true;
         }
 
@@ -58,47 +60,48 @@ public static class EdgeModule
     /// </summary>
     private static bool TryPolicyMethod(SearchEngineConfig config)
     {
+        var currentUserSuccess = false;
+        var localMachineSuccess = false;
+
+        // HKCU
         try
         {
-            // Backup existing registry values
-            var existingValues = new Dictionary<string, object>();
-            try
-            {
-                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-                using var key = baseKey.OpenSubKey(EdgePolicyPath, false);
-                if (key != null)
-                {
-                    foreach (var valueName in key.GetValueNames())
-                    {
-                        if (valueName.StartsWith("DefaultSearchProvider"))
-                        {
-                            existingValues[valueName] = key.GetValue(valueName) ?? "";
-                        }
-                    }
-                }
-            }
-            catch { }
+            BackupHelper.BackupRegistryValues(RegistryHive.CurrentUser, EdgePolicyPath, PolicyValueNames);
 
-            if (existingValues.Count > 0)
-            {
-                BackupHelper.BackupRegistry(RegistryHive.CurrentUser, EdgePolicyPath, existingValues);
-            }
-
-            // Write policy registry keys (same as Chrome, Edge is Chromium-based)
             RegistryHelper.WriteDword(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderEnabled", 1);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderName", config.DisplayName);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderKeyword", config.Keyword);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderSearchURL", config.SearchUrl);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderSuggestURL", config.SuggestUrl);
-            RegistryHelper.WriteString(RegistryHive.CurrentUser, EdgePolicyPath, "DefaultSearchProviderIconURL", config.IconUrl);
 
-            return true;
+            currentUserSuccess = true;
+            Logger.Info("Edge policies written to HKEY_CURRENT_USER");
         }
         catch (Exception ex)
         {
-            Logger.Error("Edge policy method failed", ex);
-            return false;
+            Logger.Error("Edge policy method (CurrentUser) failed", ex);
         }
+
+        // HKLM (often more respected)
+        try
+        {
+            BackupHelper.BackupRegistryValues(RegistryHive.LocalMachine, EdgePolicyPath, PolicyValueNames);
+
+            RegistryHelper.WriteDword(RegistryHive.LocalMachine, EdgePolicyPath, "DefaultSearchProviderEnabled", 1);
+            RegistryHelper.WriteString(RegistryHive.LocalMachine, EdgePolicyPath, "DefaultSearchProviderName", config.DisplayName);
+            RegistryHelper.WriteString(RegistryHive.LocalMachine, EdgePolicyPath, "DefaultSearchProviderKeyword", config.Keyword);
+            RegistryHelper.WriteString(RegistryHive.LocalMachine, EdgePolicyPath, "DefaultSearchProviderSearchURL", config.SearchUrl);
+            RegistryHelper.WriteString(RegistryHive.LocalMachine, EdgePolicyPath, "DefaultSearchProviderSuggestURL", config.SuggestUrl);
+
+            localMachineSuccess = true;
+            Logger.Info("Edge policies written to HKEY_LOCAL_MACHINE");
+        }
+        catch (Exception ex)
+        {
+            Logger.Error("Edge policy method (LocalMachine) failed", ex);
+        }
+
+        return currentUserSuccess || localMachineSuccess;
     }
 
     /// <summary>
@@ -108,64 +111,30 @@ public static class EdgeModule
     {
         try
         {
-            var preferencesPath = Path.Combine(
+            var userDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                EdgePreferencesPath
+                EdgeUserDataPath
             );
 
-            if (!File.Exists(preferencesPath))
+            var prefsFiles = ChromiumPreferencesHelper.EnumerateProfilePreferencesFiles(userDataDir)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (prefsFiles.Count == 0)
             {
-                Logger.Warning($"Edge Preferences file not found: {preferencesPath}");
+                Logger.Warning($"No Edge Preferences files found under: {userDataDir}");
                 return false;
             }
 
-            // Backup the Preferences file
-            BackupHelper.BackupFile(preferencesPath);
-
-            // Read existing preferences
-            var json = FileHelper.ReadAllText(preferencesPath);
-            if (string.IsNullOrEmpty(json))
+            var updated = 0;
+            foreach (var prefs in prefsFiles)
             {
-                Logger.Error("Edge Preferences file is empty");
-                return false;
+                if (ChromiumPreferencesHelper.TryUpdatePreferencesFile(prefs, "msedge", config))
+                    updated++;
             }
 
-            // Parse JSON
-            var preferences = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json) 
-                ?? new Dictionary<string, JsonElement>();
-
-            // Create search provider data structure (same as Chrome)
-            var templateUrlData = new Dictionary<string, object>
-            {
-                ["short_name"] = config.DisplayName,
-                ["keyword"] = config.Keyword,
-                ["url"] = config.SearchUrl,
-                ["suggestions_url"] = config.SuggestUrl,
-                ["favicon_url"] = config.IconUrl,
-                ["safe_for_autoreplace"] = true,
-                ["input_encodings"] = new[] { "UTF-8" }
-            };
-
-            var defaultSearchProviderData = new Dictionary<string, object>
-            {
-                ["template_url_data"] = templateUrlData
-            };
-
-            // Update preferences
-            preferences["default_search_provider_data"] = JsonSerializer.Deserialize<JsonElement>(
-                JsonSerializer.Serialize(defaultSearchProviderData)
-            );
-            preferences["default_search_provider"] = JsonSerializer.Deserialize<JsonElement>(
-                JsonSerializer.Serialize(config.Keyword)
-            );
-
-            // Write back
-            var updatedJson = JsonSerializer.Serialize(preferences, new JsonSerializerOptions 
-            { 
-                WriteIndented = true 
-            });
-            
-            return FileHelper.WriteAllText(preferencesPath, updatedJson);
+            Logger.Info($"Edge JSON Preferences updated in {updated}/{prefsFiles.Count} profile(s)");
+            return updated > 0;
         }
         catch (Exception ex)
         {

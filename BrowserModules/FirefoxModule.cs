@@ -14,25 +14,15 @@ public static class FirefoxModule
 {
     private const string FirefoxProfilesIniPath = @"Mozilla\Firefox\profiles.ini";
     private const string FirefoxProfilesPath = @"Mozilla\Firefox\Profiles";
+    private const string FirefoxAppPathsSubKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\firefox.exe";
 
     /// <summary>
     /// Check if Firefox is installed
     /// </summary>
     public static bool IsInstalled()
     {
-        // Check for Firefox installation via registry
-        try
-        {
-            var firefoxExePath = Registry.GetValue(
-                @"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\App Paths\firefox.exe",
-                "", null) as string;
-            
-            if (!string.IsNullOrEmpty(firefoxExePath) && File.Exists(firefoxExePath))
-            {
-                return true;
-            }
-        }
-        catch { }
+        if (TryGetFirefoxExePath(out var firefoxExePath) && File.Exists(firefoxExePath))
+            return true;
 
         // Also check for profiles directory
         var profilesPath = Path.Combine(
@@ -75,11 +65,7 @@ public static class FirefoxModule
         try
         {
             // Find Firefox installation directory
-            var firefoxExePath = Registry.GetValue(
-                @"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\App Paths\firefox.exe",
-                "", null) as string;
-
-            if (string.IsNullOrEmpty(firefoxExePath) || !File.Exists(firefoxExePath))
+            if (!TryGetFirefoxExePath(out var firefoxExePath) || !File.Exists(firefoxExePath))
             {
                 Logger.Warning("Firefox executable not found in registry");
                 return false;
@@ -95,11 +81,9 @@ public static class FirefoxModule
             var distributionDir = Path.Combine(firefoxDir, "distribution");
             var policiesJsonPath = Path.Combine(distributionDir, "policies.json");
 
-            // Backup existing distribution directory if it exists
-            if (Directory.Exists(distributionDir))
-            {
-                BackupHelper.BackupDirectory(distributionDir);
-            }
+            // Backup existing policies.json (restorable) if it exists
+            if (File.Exists(policiesJsonPath))
+                BackupHelper.BackupFile(policiesJsonPath);
 
             // Create distribution directory if it doesn't exist
             Directory.CreateDirectory(distributionDir);
@@ -119,13 +103,15 @@ public static class FirefoxModule
                                 Alias = config.Keyword,
                                 Description = $"{config.DisplayName} Search",
                                 Method = "GET",
-                                TemplateURL = config.SearchUrl.Replace("{searchTerms}", "%SEARCH%"),
-                                SuggestURL = config.SuggestUrl.Replace("{searchTerms}", "%SEARCH%")
+                                // Firefox policy schema expects URLTemplate (not TemplateURL)
+                                // and supports {searchTerms} placeholder.
+                                URLTemplate = config.SearchUrl,
+                                SuggestURL = config.SuggestUrl,
+                                IconURL = config.IconUrl
                             }
                         },
                         Default = config.DisplayName
-                    },
-                    SearchDefault = config.DisplayName
+                    }
                 }
             };
 
@@ -237,7 +223,7 @@ public static class FirefoxModule
                     path = null;
                     isRelative = false;
                 }
-                else if (trimmedLine.StartsWith("Default=") && trimmedLine.Contains("1"))
+                else if (string.Equals(trimmedLine, "Default=1", StringComparison.OrdinalIgnoreCase))
                 {
                     isDefault = true;
                 }
@@ -285,6 +271,34 @@ public static class FirefoxModule
             Logger.Error("Failed to parse Firefox profiles.ini", ex);
             return null;
         }
+    }
+
+    private static bool TryGetFirefoxExePath(out string firefoxExePath)
+    {
+        firefoxExePath = string.Empty;
+        try
+        {
+            foreach (var view in Environment.Is64BitOperatingSystem
+                         ? new[] { RegistryView.Registry64, RegistryView.Registry32 }
+                         : new[] { RegistryView.Registry32 })
+            {
+                try
+                {
+                    using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+                    using var key = baseKey.OpenSubKey(FirefoxAppPathsSubKey, false);
+                    var path = key?.GetValue("") as string;
+                    if (!string.IsNullOrEmpty(path))
+                    {
+                        firefoxExePath = path;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return false;
     }
 }
 

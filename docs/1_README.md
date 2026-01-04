@@ -13,6 +13,7 @@ This repository contains comprehensive documentation for the project:
 1. **[SUMMARY.md](SUMMARY.md)** - Quick executive summary with answers to key questions
 2. **[FEASIBILITY_ANALYSIS.md](FEASIBILITY_ANALYSIS.md)** - Detailed feasibility assessment and development plan
 3. **[TECHNICAL_IMPLEMENTATION.md](TECHNICAL_IMPLEMENTATION.md)** - Technical implementation details and code examples
+4. **[9_POLICY_BLOCKED_2026.md](9_POLICY_BLOCKED_2026.md)** - 2026 update: why Chrome/Edge may block default-search policies on unmanaged machines, and what to do
 
 ## 🎯 Key Questions Answered
 

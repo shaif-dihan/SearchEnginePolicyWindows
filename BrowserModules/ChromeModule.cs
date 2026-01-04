@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Win32;
 using SearchEngineChanger.Helpers;
 using SearchEngineChanger.Models;
@@ -14,8 +12,16 @@ namespace SearchEngineChanger.BrowserModules;
 public static class ChromeModule
 {
     private const string ChromePolicyPath = @"Software\Policies\Google\Chrome";
-    private const string ChromePreferencesPath = @"Google\Chrome\User Data\Default\Preferences";
     private const string ChromeUserDataPath = @"Google\Chrome\User Data";
+
+    private static readonly string[] PolicyValueNames =
+    {
+        "DefaultSearchProviderEnabled",
+        "DefaultSearchProviderName",
+        "DefaultSearchProviderKeyword",
+        "DefaultSearchProviderSearchURL",
+        "DefaultSearchProviderSuggestURL"
+    };
 
     /// <summary>
     /// Check if Chrome is installed
@@ -67,29 +73,7 @@ public static class ChromeModule
         // Try HKEY_CURRENT_USER first
         try
         {
-            // Backup existing registry values
-            var existingValues = new Dictionary<string, object>();
-            try
-            {
-                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
-                using var key = baseKey.OpenSubKey(ChromePolicyPath, false);
-                if (key != null)
-                {
-                    foreach (var valueName in key.GetValueNames())
-                    {
-                        if (valueName.StartsWith("DefaultSearchProvider"))
-                        {
-                            existingValues[valueName] = key.GetValue(valueName) ?? "";
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            if (existingValues.Count > 0)
-            {
-                BackupHelper.BackupRegistry(RegistryHive.CurrentUser, ChromePolicyPath, existingValues);
-            }
+            BackupHelper.BackupRegistryValues(RegistryHive.CurrentUser, ChromePolicyPath, PolicyValueNames);
 
             // Write policy registry keys to HKEY_CURRENT_USER
             RegistryHelper.WriteDword(RegistryHive.CurrentUser, ChromePolicyPath, "DefaultSearchProviderEnabled", 1);
@@ -97,7 +81,6 @@ public static class ChromeModule
             RegistryHelper.WriteString(RegistryHive.CurrentUser, ChromePolicyPath, "DefaultSearchProviderKeyword", config.Keyword);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, ChromePolicyPath, "DefaultSearchProviderSearchURL", config.SearchUrl);
             RegistryHelper.WriteString(RegistryHive.CurrentUser, ChromePolicyPath, "DefaultSearchProviderSuggestURL", config.SuggestUrl);
-            RegistryHelper.WriteString(RegistryHive.CurrentUser, ChromePolicyPath, "DefaultSearchProviderIconURL", config.IconUrl);
             currentUserSuccess = true;
             Logger.Info("Chrome policies written to HKEY_CURRENT_USER");
         }
@@ -109,29 +92,7 @@ public static class ChromeModule
         // Also try HKEY_LOCAL_MACHINE (Chrome often respects this more)
         try
         {
-            // Backup existing registry values
-            var existingValues = new Dictionary<string, object>();
-            try
-            {
-                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-                using var key = baseKey.OpenSubKey(ChromePolicyPath, false);
-                if (key != null)
-                {
-                    foreach (var valueName in key.GetValueNames())
-                    {
-                        if (valueName.StartsWith("DefaultSearchProvider"))
-                        {
-                            existingValues[valueName] = key.GetValue(valueName) ?? "";
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            if (existingValues.Count > 0)
-            {
-                BackupHelper.BackupRegistry(RegistryHive.LocalMachine, ChromePolicyPath, existingValues);
-            }
+            BackupHelper.BackupRegistryValues(RegistryHive.LocalMachine, ChromePolicyPath, PolicyValueNames);
 
             // Write policy registry keys to HKEY_LOCAL_MACHINE
             RegistryHelper.WriteDword(RegistryHive.LocalMachine, ChromePolicyPath, "DefaultSearchProviderEnabled", 1);
@@ -139,7 +100,6 @@ public static class ChromeModule
             RegistryHelper.WriteString(RegistryHive.LocalMachine, ChromePolicyPath, "DefaultSearchProviderKeyword", config.Keyword);
             RegistryHelper.WriteString(RegistryHive.LocalMachine, ChromePolicyPath, "DefaultSearchProviderSearchURL", config.SearchUrl);
             RegistryHelper.WriteString(RegistryHive.LocalMachine, ChromePolicyPath, "DefaultSearchProviderSuggestURL", config.SuggestUrl);
-            RegistryHelper.WriteString(RegistryHive.LocalMachine, ChromePolicyPath, "DefaultSearchProviderIconURL", config.IconUrl);
             localMachineSuccess = true;
             Logger.Info("Chrome policies written to HKEY_LOCAL_MACHINE");
         }
@@ -159,115 +119,30 @@ public static class ChromeModule
     {
         try
         {
-            var preferencesPath = Path.Combine(
+            var userDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                ChromePreferencesPath
+                ChromeUserDataPath
             );
 
-            if (!File.Exists(preferencesPath))
+            var prefsFiles = ChromiumPreferencesHelper.EnumerateProfilePreferencesFiles(userDataDir)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (prefsFiles.Count == 0)
             {
-                Logger.Warning($"Chrome Preferences file not found: {preferencesPath}");
+                Logger.Warning($"No Chrome Preferences files found under: {userDataDir}");
                 return false;
             }
 
-            // CRITICAL: Ensure Chrome is completely closed
-            var chromeProcesses = System.Diagnostics.Process.GetProcessesByName("chrome");
-            if (chromeProcesses.Length > 0)
+            var updated = 0;
+            foreach (var prefs in prefsFiles)
             {
-                Logger.Warning("Chrome processes still running - changes may be overwritten");
-                foreach (var proc in chromeProcesses)
-                {
-                    try { proc.Kill(); } catch { }
-                }
-                System.Threading.Thread.Sleep(1000); // Wait for processes to terminate
+                if (ChromiumPreferencesHelper.TryUpdatePreferencesFile(prefs, "chrome", config))
+                    updated++;
             }
 
-            // Backup the Preferences file
-            BackupHelper.BackupFile(preferencesPath);
-
-            // Read existing preferences
-            var json = FileHelper.ReadAllText(preferencesPath);
-            if (string.IsNullOrEmpty(json))
-            {
-                Logger.Error("Chrome Preferences file is empty");
-                return false;
-            }
-
-            // Parse JSON using JsonNode for mutable operations
-            var node = System.Text.Json.Nodes.JsonNode.Parse(json);
-            if (node == null)
-            {
-                Logger.Error("Failed to parse Chrome Preferences JSON");
-                return false;
-            }
-
-            // Create the template URL data object with correct structure
-            var templateData = new System.Text.Json.Nodes.JsonObject
-            {
-                ["short_name"] = config.DisplayName,
-                ["keyword"] = config.Keyword,
-                ["favicon_url"] = config.IconUrl,
-                ["url"] = config.SearchUrl,
-                ["suggestions_url"] = config.SuggestUrl,
-                ["is_default"] = true, // Critical: marks this as the default
-                ["safe_for_autoreplace"] = true,
-                ["input_encodings"] = new System.Text.Json.Nodes.JsonArray("UTF-8")
-            };
-
-            // Modern Chrome structure (2023+)
-            // Set default_search_provider object - check if it exists and is an object
-            JsonObject? defaultSearchProvider = null;
-            if (node["default_search_provider"] != null && node["default_search_provider"] is JsonObject existingObj)
-            {
-                defaultSearchProvider = existingObj;
-            }
-            else
-            {
-                // Create new object if it doesn't exist or is wrong type
-                defaultSearchProvider = new System.Text.Json.Nodes.JsonObject();
-                node["default_search_provider"] = defaultSearchProvider;
-            }
-
-            defaultSearchProvider["enabled"] = true;
-            defaultSearchProvider["template_url_data"] = templateData;
-
-            // Also set the legacy default_search_provider_data for compatibility
-            // Check if it exists and is an object
-            JsonObject? legacyData = null;
-            if (node["default_search_provider_data"] != null && node["default_search_provider_data"] is JsonObject existingLegacy)
-            {
-                legacyData = existingLegacy;
-            }
-            else
-            {
-                legacyData = new System.Text.Json.Nodes.JsonObject();
-                node["default_search_provider_data"] = legacyData;
-            }
-            legacyData["template_url_data"] = templateData;
-
-            // Set the keyword as default (this might be a string, so just overwrite it)
-            node["default_search_provider_keyword"] = config.Keyword;
-
-            // Optional: Update managed_default_search if present
-            if (node["managed_default_search"] != null && node["managed_default_search"] is JsonObject managedObj)
-            {
-                managedObj["template_url_data"] = templateData;
-            }
-
-            // Write back with proper formatting
-            var updatedJson = node.ToJsonString(new JsonSerializerOptions 
-            { 
-                WriteIndented = true 
-            });
-            
-            var success = FileHelper.WriteAllText(preferencesPath, updatedJson);
-            
-            if (success)
-            {
-                Logger.Info("Chrome JSON Preferences updated successfully");
-            }
-            
-            return success;
+            Logger.Info($"Chrome JSON Preferences updated in {updated}/{prefsFiles.Count} profile(s)");
+            return updated > 0;
         }
         catch (Exception ex)
         {
